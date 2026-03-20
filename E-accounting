@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GST Accounting Cloud Pro</title>
+
+<style>
+body { font-family: Arial; background:#f4f4f4; padding:20px;}
+.container { max-width:1300px; margin:auto; background:white; padding:20px; border-radius:10px; display:none;}
+h1 { text-align:center; color:#007bff;}
+input,select,button { padding:8px; margin:5px; border-radius:5px; border:1px solid #ccc; }
+button { background:#28a745; color:white; transition:0.3s; }
+button:hover { transform:scale(1.05); }
+table { width:100%; border-collapse:collapse; margin-top:10px;}
+th,td { border:1px solid #ddd; padding:6px;}
+th { background:#007bff; color:white;}
+.gst { background:#fff3cd;}
+.section { display:none; margin-top:20px;}
+.active { display:block;}
+</style>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-firestore-compat.js"></script>
+</head>
+
+<body>
+
+<!-- LOGIN -->
+<div id="loginDiv" class="container" style="display:block;">
+<h2>Login / Sign Up</h2>
+<input type="email" id="email" placeholder="Email">
+<input type="password" id="password" placeholder="Password">
+<button onclick="login()">Login</button>
+<button onclick="signup()">Sign Up</button>
+</div>
+
+<!-- MAIN APP -->
+<div class="container" id="app">
+
+<h1>GST Accounting Cloud Pro</h1>
+
+<button onclick="logout()">Logout</button>
+
+<h2>Add Transaction</h2>
+<input id="date" type="date">
+<input id="narration" placeholder="Narration">
+<select id="account">
+<option>Sales</option>
+<option>Purchases</option>
+<option>Expenses</option>
+</select>
+<select id="gstRate">
+<option value="0">0%</option>
+<option value="5">5%</option>
+<option value="12">12%</option>
+<option value="18" selected>18%</option>
+<option value="28">28%</option>
+</select>
+<label>Intra <input type="checkbox" id="intraState" checked></label>
+<input id="baseAmt" type="number" placeholder="Amount">
+<button onclick="addTransaction()">Add</button>
+<button onclick="generateReports()">Reports</button>
+
+<h2>Transactions</h2>
+<table id="transTable">
+<thead>
+<tr>
+<th>Date</th><th>Narration</th><th>Account</th><th>GST%</th><th>Base</th><th>GST</th><th>Total</th><th>Delete</th>
+</tr>
+</thead>
+<tbody></tbody>
+</table>
+
+<div id="reports" class="section">
+<h2>Reports</h2>
+<button onclick="showReport('journal')">Journal</button>
+<button onclick="showReport('ledger')">Ledger</button>
+<button onclick="showReport('trial')">Trial Balance</button>
+<button onclick="showReport('trading')">Trading A/C</button>
+<button onclick="showReport('pl')">P&L</button>
+<button onclick="showReport('bs')">Balance Sheet</button>
+<button onclick="showReport('gst')">GSTR-3B</button>
+<div id="reportContent"></div>
+</div>
+
+<hr>
+
+<h2>Dashboard</h2>
+<button onclick="showDashboard()">View Dashboard</button>
+<div id="dashboard" class="section"></div>
+
+<hr>
+
+<h2>Invoice Generator</h2>
+<input id="item" placeholder="Item">
+<input id="qty" type="number" placeholder="Qty">
+<input id="price" type="number" placeholder="Price">
+<button onclick="addItem()">Add Item</button>
+<button onclick="printInvoice()">Print / PDF</button>
+<table id="invoiceTable"><tr><th>Item</th><th>Qty</th><th>Price</th><th>Total</th></tr></table>
+<h3 id="invTotal">Total: ₹0</h3>
+
+</div>
+
+<!-- AI ASSISTANT -->
+<div id="aiBox" style="position:fixed;bottom:20px;right:20px;width:300px;background:white;border:1px solid #ccc;border-radius:10px;">
+  <div style="background:#007bff;color:white;padding:10px;">
+    AI Assistant 🤖
+  </div>
+  <div id="chatArea" style="height:200px;overflow-y:auto;padding:10px;"></div>
+  <input id="userMsg" placeholder="Ask anything..." style="width:65%;">
+  <button onclick="askAI()">Send</button>
+</div>
+
+<script>
+// Firebase config (ADD YOUR KEYS)
+const firebaseConfig = {
+  apiKey: "YOUR_API_KEY",
+  authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+  projectId: "YOUR_PROJECT_ID"
+};
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth();
+const db = firebase.firestore();
+
+let transactions=[];
+let items=[];
+
+// LOGIN
+function login(){
+  let email=email.value,password=password.value;
+  auth.signInWithEmailAndPassword(email,password)
+  .then(()=>{
+    loginDiv.style.display="none";
+    app.style.display="block";
+    loadData();
+  });
+}
+function signup(){
+  auth.createUserWithEmailAndPassword(email.value,password.value);
+}
+function logout(){ auth.signOut(); location.reload(); }
+
+// DATA
+function save(){
+  if(auth.currentUser){
+    db.collection('users').doc(auth.currentUser.uid).set({transactions});
+  }
+  localStorage.setItem('gstData',JSON.stringify(transactions));
+}
+function loadData(){
+  let local=localStorage.getItem('gstData');
+  if(local) transactions=JSON.parse(local);
+
+  if(auth.currentUser){
+    db.collection('users').doc(auth.currentUser.uid).get()
+    .then(doc=>{
+      if(doc.exists) transactions=doc.data().transactions||transactions;
+      render();
+    });
+  } else render();
+}
+
+// ADD TRANSACTION
+function addTransaction(){
+  let date=document.getElementById('date').value;
+  let narration=document.getElementById('narration').value;
+  let type=document.getElementById('account').value;
+  let gstRate=parseFloat(document.getElementById('gstRate').value);
+  let amt=parseFloat(document.getElementById('baseAmt').value);
+  let intra=document.getElementById('intraState').checked;
+
+  let gst=amt*gstRate/100;
+  let group=Date.now();
+
+  transactions.push({group,date,narration,account:type,debit:type==="Sales"?0:amt,credit:type==="Sales"?amt:0,gstRate});
+
+  if(gstRate>0){
+    if(intra){
+      let h=gst/2;
+      transactions.push({group,date,narration,account:"CGST Payable",credit:h});
+      transactions.push({group,date,narration,account:"SGST Payable",credit:h});
+    }else{
+      transactions.push({group,date,narration,account:"IGST Payable",credit:gst});
+    }
+  }
+
+  transactions.push({group,date,narration,account:"Cash",debit:type==="Sales"?amt+gst:0,credit:type==="Sales"?0:amt+gst});
+
+  save(); render();
+}
+
+// RENDER
+function render(){
+  let tbody=document.querySelector("#transTable tbody");
+  tbody.innerHTML='';
+  transactions.forEach(t=>{
+    let row=tbody.insertRow();
+    row.innerHTML=`<td>${t.date}</td><td>${t.narration}</td><td>${t.account}</td><td>${t.gstRate||0}</td><td>${t.debit||0}</td><td>${t.credit||0}</td><td></td><td></td>`;
+  });
+}
+
+// DASHBOARD
+function showDashboard(){
+  dashboard.classList.add("active");
+}
+
+// INVOICE
+function addItem(){
+  let name=item.value, qty=+qty.value, price=+price.value;
+  let total=qty*price;
+  items.push({name,qty,price,total});
+  renderInvoice();
+}
+function renderInvoice(){
+  let sum=0;
+  invoiceTable.innerHTML="<tr><th>Item</th><th>Qty</th><th>Price</th><th>Total</th></tr>";
+  items.forEach(i=>{
+    sum+=i.total;
+    invoiceTable.innerHTML+=`<tr><td>${i.name}</td><td>${i.qty}</td><td>${i.price}</td><td>${i.total}</td></tr>`;
+  });
+
+  let gstRate=+document.getElementById("gstRate").value;
+  let gst=sum*gstRate/100;
+  let grand=sum+gst;
+
+  invTotal.innerHTML=`Subtotal: ₹${sum}<br>GST: ₹${gst}<br><b>Total: ₹${grand}</b>`;
+}
+
+// 🤖 AI ASSISTANT
+function askAI(){
+  let input=userMsg.value.toLowerCase();
+  let chat=chatArea;
+
+  chat.innerHTML += "<div><b>You:</b> "+input+"</div>";
+
+  let res="";
+
+  if(input.includes("profit")){
+    let s=0,e=0;
+    transactions.forEach(t=>{
+      if(t.account==="Sales") s+=t.credit||0;
+      if(t.account==="Expenses") e+=t.debit||0;
+    });
+    res="Profit = ₹"+(s-e);
+  }
+  else if(input.includes("gst")){
+    res="GST = Amount × Rate / 100";
+  }
+  else if(input.includes("sales")){
+    let s=0;
+    transactions.forEach(t=>{if(t.account==="Sales") s+=t.credit||0;});
+    res="Sales = ₹"+s;
+  }
+  else{
+    res="Ask about profit, GST, sales, reports etc.";
+  }
+
+  chat.innerHTML += "<div><b>AI:</b> "+res+"</div>";
+  userMsg.value="";
+}
+
+// ENTER KEY
+userMsg.addEventListener("keypress", e=>{
+  if(e.key==="Enter") askAI();
+});
+
+// INIT
+document.getElementById('date').value=new Date().toISOString().split('T')[0];
+render();
+</script>
+
+</body>
+</html>
